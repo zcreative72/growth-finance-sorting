@@ -17,16 +17,22 @@
         @media (min-width: 768px) { #image-pool { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
         @media (min-width: 1024px) { #image-pool { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
         .draggable-item { 
-            transition: transform 0.2s ease, opacity 0.2s ease; 
+            transition: transform 0.2s ease, opacity 0.2s ease, box-shadow 0.2s ease; 
             cursor: grab; 
             width: 100%; 
-            border: 1px solid #e2e8f0; 
+            border: 2px solid #e2e8f0; 
             background: white; 
             padding: 10px; 
             border-radius: 12px; 
-            box-shadow: 0 4px 6px -1px rgb(0 0 0 / 0.1); 
+            box-shadow: 0 4px 6px -1px rgb(0 0 0 / 0.1);
+            touch-action: none; /* Prevents page scroll when dragging on touchscreens */
         }
         .draggable-item:active { cursor: grabbing; transform: scale(1.02); z-index: 50; }
+        .selected-card {
+            border-color: #4f46e5 !important;
+            box-shadow: 0 0 0 4px rgba(79, 70, 229, 0.25) !important;
+            transform: translateY(-4px);
+        }
         .drop-zone { 
             transition: all 0.3s ease; 
             min-height: 220px; 
@@ -37,10 +43,11 @@
             padding: 1rem; 
             border: 2px solid #e2e8f0; 
             background-color: #f1f5f9; 
+            cursor: pointer;
         }
-        /* Prevent child elements inside the drop zone from stealing drag events */
         .drop-zone > img,
-        .drop-zone > h3 {
+        .drop-zone > h3,
+        .drop-zone > .content-area {
             pointer-events: none;
             user-select: none;
         }
@@ -67,6 +74,7 @@
         </div>
         <header class="text-center mb-8">
             <h1 class="text-4xl font-extrabold text-slate-800 tracking-tight">Financial Models Sorting</h1>
+            <p class="text-slate-500 text-sm mt-2">Drag a situation card into its matching formula box (or tap a card, then tap a box).</p>
             <div class="flex justify-center gap-4 mt-4 text-sm font-bold">
                 <span class="bg-white border px-4 py-1 rounded-full shadow-sm">Accuracy: <span id="accuracy-display" class="text-indigo-600">100</span>%</span>
                 <span class="bg-white border px-4 py-1 rounded-full shadow-sm">Attempts: <span id="attempts-display" class="text-indigo-600">0</span></span>
@@ -122,6 +130,8 @@
         ];
 
         let currentRound = 1, attempts = 0, corrects = 0, isMuted = false;
+        let draggedItemId = null;
+        let selectedItemId = null;
         let shuffled = [...items].sort(() => Math.random() - 0.5);
         let polySynth, failSynth;
 
@@ -151,65 +161,26 @@
             if (isMuted) return;
             try {
                 if (polySynth) polySynth.triggerAttackRelease(["C4", "E4", "G4"], "8n");
-            } catch (err) {
-                console.warn('Audio play error:', err);
-            }
+            } catch (err) {}
         }
 
         function playFailSound() {
             if (isMuted) return;
             try {
                 if (failSynth) failSynth.triggerAttackRelease("G2", "8n");
-            } catch (err) {
-                console.warn('Audio play error:', err);
-            }
+            } catch (err) {}
         }
 
-        function renderRound() {
-            const pool = document.getElementById('image-pool');
-            pool.innerHTML = '';
-            const roundItems = shuffled.slice((currentRound-1)*4, currentRound*4);
-            
-            roundItems.forEach(item => {
-                const img = document.createElement('img');
-                img.src = item.src; 
-                img.id = item.id; 
-                img.dataset.category = item.cat; 
-                img.draggable = true;
-                img.className = 'draggable-item';
-                
-                img.onerror = function() {
-                    console.error("Failed to load image: " + item.src);
-                    this.src = 'https://via.placeholder.com/150?text=Image+Not+Found';
-                };
-
-                img.addEventListener('dragstart', e => {
-                    initAudio();
-                    e.dataTransfer.setData('text/plain', e.target.id);
-                    e.dataTransfer.effectAllowed = 'move';
-                    setTimeout(() => {
-                        e.target.style.opacity = "0.4";
-                    }, 0);
-                });
-
-                img.addEventListener('dragend', e => {
-                    e.target.style.opacity = "1";
-                });
-
-                pool.appendChild(img);
-            });
-            document.getElementById('round-counter').innerText = `Round ${currentRound} of 4`;
+        function clearSelection() {
+            document.querySelectorAll('.selected-card').forEach(el => el.classList.remove('selected-card'));
+            selectedItemId = null;
         }
 
-        function handleDrop(e) {
-            e.preventDefault();
-            const zone = e.currentTarget;
-            zone.classList.remove('drag-over');
-
-            const elId = e.dataTransfer.getData('text/plain');
+        function evaluateMatch(elId, zone) {
             const el = document.getElementById(elId);
-            if (!el) return;
+            if (!el || !zone || el.dataset.placed === 'true') return;
 
+            initAudio();
             attempts++;
             
             if (el.dataset.category === zone.dataset.category) {
@@ -219,7 +190,9 @@
                 setTimeout(() => zone.classList.remove('correct-drop'), 400);
 
                 zone.querySelector('.content-area').appendChild(el);
-                el.draggable = false; 
+                el.draggable = false;
+                el.dataset.placed = 'true';
+                el.classList.remove('selected-card');
                 el.classList.add('dropped-style');
                 
                 if (document.getElementById('image-pool').children.length === 0) {
@@ -239,31 +212,160 @@
                 setTimeout(() => zone.classList.remove('incorrect-drop'), 400);
             }
 
+            clearSelection();
+            draggedItemId = null;
             document.getElementById('attempts-display').innerText = attempts;
             document.getElementById('accuracy-display').innerText = Math.round((corrects / attempts) * 100);
+        }
+
+        function enableTouchDrag(img) {
+            let clone = null;
+            let activeZone = null;
+
+            img.addEventListener('touchstart', e => {
+                if (img.dataset.placed === 'true') return;
+                initAudio();
+                draggedItemId = img.id;
+                const touch = e.touches[0];
+                const rect = img.getBoundingClientRect();
+
+                clone = img.cloneNode(true);
+                clone.style.position = 'fixed';
+                clone.style.width = rect.width + 'px';
+                clone.style.left = rect.left + 'px';
+                clone.style.top = rect.top + 'px';
+                clone.style.opacity = '0.85';
+                clone.style.zIndex = '9999';
+                clone.style.pointerEvents = 'none';
+                document.body.appendChild(clone);
+                img.style.opacity = '0.35';
+            }, { passive: true });
+
+            img.addEventListener('touchmove', e => {
+                if (!clone) return;
+                e.preventDefault();
+                const touch = e.touches[0];
+                clone.style.left = (touch.clientX - clone.offsetWidth / 2) + 'px';
+                clone.style.top = (touch.clientY - clone.offsetHeight / 2) + 'px';
+
+                const target = document.elementFromPoint(touch.clientX, touch.clientY);
+                const zone = target ? target.closest('.drop-zone') : null;
+                if (activeZone && activeZone !== zone) {
+                    activeZone.classList.remove('drag-over');
+                }
+                if (zone) {
+                    zone.classList.add('drag-over');
+                }
+                activeZone = zone;
+            }, { passive: false });
+
+            img.addEventListener('touchend', e => {
+                if (clone) {
+                    clone.remove();
+                    clone = null;
+                }
+                img.style.opacity = '1';
+                if (activeZone) {
+                    activeZone.classList.remove('drag-over');
+                    evaluateMatch(img.id, activeZone);
+                    activeZone = null;
+                }
+            });
+        }
+
+        function renderRound() {
+            const pool = document.getElementById('image-pool');
+            pool.innerHTML = '';
+            const roundItems = shuffled.slice((currentRound-1)*4, currentRound*4);
+            
+            roundItems.forEach(item => {
+                const img = document.createElement('img');
+                img.src = item.src; 
+                img.id = item.id; 
+                img.dataset.category = item.cat; 
+                img.draggable = true;
+                img.className = 'draggable-item';
+                
+                img.onerror = function() {
+                    this.src = 'https://via.placeholder.com/150?text=Image+Not+Found';
+                };
+
+                // Desktop HTML5 Drag
+                img.addEventListener('dragstart', e => {
+                    initAudio();
+                    draggedItemId = e.currentTarget.id;
+                    e.dataTransfer.setData('text/plain', e.currentTarget.id);
+                    e.dataTransfer.effectAllowed = 'move';
+                    setTimeout(() => { img.style.opacity = "0.4"; }, 0);
+                });
+
+                img.addEventListener('dragend', () => {
+                    img.style.opacity = "1";
+                });
+
+                // Tap-to-select fallback
+                img.addEventListener('click', () => {
+                    if (img.dataset.placed === 'true') return;
+                    initAudio();
+                    if (selectedItemId === img.id) {
+                        clearSelection();
+                    } else {
+                        clearSelection();
+                        selectedItemId = img.id;
+                        img.classList.add('selected-card');
+                    }
+                });
+
+                // Touchscreen drag support
+                enableTouchDrag(img);
+
+                pool.appendChild(img);
+            });
+            document.getElementById('round-counter').innerText = `Round ${currentRound} of 4`;
         }
 
         const catContainer = document.getElementById('categories');
         categories.forEach(c => {
             const zone = document.createElement('div');
-            zone.className = `drop-zone`;
+            zone.className = 'drop-zone';
             zone.dataset.category = c.id;
             zone.innerHTML = `
                 <img src="${c.img}" class="w-full h-auto object-contain mb-2 px-2" alt="${c.name} Formula">
                 <h3 class="font-bold text-slate-700 text-xs tracking-widest uppercase">${c.name}</h3>
                 <div class="content-area w-full flex flex-col items-center mt-2"></div>
             `;
+
+            zone.addEventListener('dragenter', e => {
+                e.preventDefault();
+                zone.classList.add('drag-over');
+            });
+
             zone.addEventListener('dragover', e => { 
                 e.preventDefault(); 
                 e.dataTransfer.dropEffect = 'move';
                 zone.classList.add('drag-over'); 
             });
+
             zone.addEventListener('dragleave', e => {
                 if (!zone.contains(e.relatedTarget)) {
                     zone.classList.remove('drag-over');
                 }
             });
-            zone.addEventListener('drop', handleDrop);
+
+            zone.addEventListener('drop', e => {
+                e.preventDefault();
+                zone.classList.remove('drag-over');
+                const elId = e.dataTransfer.getData('text/plain') || draggedItemId;
+                evaluateMatch(elId, zone);
+            });
+
+            // Tap-to-place fallback
+            zone.addEventListener('click', () => {
+                if (selectedItemId) {
+                    evaluateMatch(selectedItemId, zone);
+                }
+            });
+
             catContainer.appendChild(zone);
         });
 
